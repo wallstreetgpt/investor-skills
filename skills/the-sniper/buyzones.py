@@ -442,16 +442,11 @@ def render(ticker, a, args):
         if v.get("floor_price"):
             L.append("  Valuation floor %s: there the price only assumes %s growth, what a top-quarter company"
                      % (ik.money(v["floor_price"]), ik.pct(v["p75"])))
-            L.append("  its size achieves (%s below today)." % ik.pct(1 - v["floor_price"] / price, 0))
+            L.append("  its size achieves (%s)." % floor_distance(v["floor_price"], price))
         if v.get("typical_price"):
             L.append("  At %s it would only assume a typical company's %s." % (
                 ik.money(v["typical_price"]), ik.pct(v["p50"])))
-        doubles = [z for z in a["ladder"] if z.get("double")]
-        if doubles:
-            L.append("  Double floor: the chart's support and the valuation agree at %s."
-                     % " and ".join("%s-%s" % (ik.money(z["lo"]), ik.money(z["hi"])) for z in doubles))
-        else:
-            L.append("  No chart zone reaches the valuation floor: on valuation alone, none of these is cheap.")
+        L.append("  " + floor_verdict(a, plain=True))
     else:
         L.append("Run /the-mind-reader %s first to see the growth priced in at each zone and the valuation floor." % ticker)
     if a["ceilings"]:
@@ -546,6 +541,38 @@ def chart(ticker, a, inline=False):
     return ik.svg_wrap(W, H, "\n".join(b), inline=inline, label="Weekly price with support zones and the valuation floor")
 
 
+def floor_distance(floor, price):
+    """Where the valuation floor sits against today's price, in words."""
+    if floor >= price:
+        return "%s above today: the price is already under it" % ik.pct(floor / price - 1, 0)
+    return "%s below today" % ik.pct(1 - floor / price, 0)
+
+
+def floor_verdict(a, plain=False):
+    """One sentence on how the chart's zones and the valuation floor line up."""
+    v, price, ladder = a["val"] or {}, a["price"], a["ladder"]
+    floor = v.get("floor_price")
+    doubles = [z for z in ladder if z.get("double")]
+    span = lambda zs: " and ".join("%s-%s" % (ik.money(z["lo"], 0), ik.money(z["hi"], 0)) for z in zs)
+    if doubles:
+        return ("Double floor: the chart's support and the valuation agree at %s." if plain else
+                "At %s the chart and the valuation agree: a double floor.") % span(doubles)
+    cheap = [z for z in ladder if z.get("growth") is not None and v.get("p75") is not None and z["growth"] <= v["p75"]]
+    if floor and floor >= price:
+        text = ("On valuation the stock is already cheap: today's price assumes less growth than a top-quarter "
+                "company its size achieves")
+        if cheap:
+            text += (", and so do the zones below, but none is strong enough on the chart (strength %d or more) "
+                     "to count as a double floor" % DOUBLE_FLOOR_SCORE)
+        return text + "."
+    if cheap:
+        return ("%s reaches the valuation floor, but is too weak on the chart (strength under %d) to count as a "
+                "double floor." % (span(cheap), DOUBLE_FLOOR_SCORE))
+    return ("No chart zone reaches the valuation floor: on valuation alone, none of these is cheap." if plain else
+            "On valuation, though, none of these prices is cheap: the price would have to fall to %s before it only "
+            "assumes what a top-quarter company its size achieves." % ik.money(floor))
+
+
 def report(ticker, a, args):
     price, v, ladder = a["price"], a["val"] or {}, a["ladder"]
     doc = a.get("doc") or {}
@@ -560,12 +587,7 @@ def report(ticker, a, args):
     else:
         thesis = "No support zone scored %d or more within %s below today." % (args.min_score, ik.pct(args.max_drop, 0))
     if floor:
-        if doubles:
-            thesis += " At %s the chart and the valuation agree: a double floor." % " and ".join(
-                ik.esc("%s-%s" % (ik.money(z["lo"], 0), ik.money(z["hi"], 0))) for z in doubles)
-        else:
-            thesis += (" On valuation, though, none of these prices is cheap: the price would have to fall to %s before "
-                       "it only assumes what a top-quarter company its size achieves." % ik.esc(ik.money(floor)))
+        thesis += " " + ik.esc(floor_verdict(a))
     kpis = [{"k": "Price", "v": ik.money(price), "s": a["asof"]}]
     if ladder:
         z1 = ladder[0]
@@ -575,8 +597,8 @@ def report(ticker, a, args):
         kpis.append({"k": "Odds of reaching the deepest zone", "v": ik.pct(zl.get("odds12"), 0),
                      "s": "within 12 months (%s below)" % ik.pct(zl["drop"], 0)})
     if floor:
-        kpis.append({"k": "Valuation floor", "v": ik.money(floor, 0), "s": "%s below today" % ik.pct(1 - floor / price, 0),
-                     "tone": "down" if not doubles else None})
+        kpis.append({"k": "Valuation floor", "v": ik.money(floor, 0), "s": floor_distance(floor, price),
+                     "tone": "down" if not doubles and floor < price else None})
     body = [ik.h_kpis(kpis)]
     legend = [("--ink", "Weekly close", "line"), ("--s3", "Support zone", "box"), ("--s8", "Ceiling", "box")]
     if floor:
